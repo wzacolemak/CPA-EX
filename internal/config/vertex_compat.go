@@ -108,11 +108,18 @@ type VertexCompatModel struct {
 
 	// Thinking configures the thinking/reasoning capability for this model.
 	Thinking *registry.ThinkingSupport `yaml:"thinking,omitempty" json:"thinking,omitempty"`
+
+	// Disabled hides this single model from the catalog and routing while
+	// keeping its configuration.
+	Disabled bool `yaml:"disabled,omitempty" json:"disabled,omitempty"`
 }
 
 func (m VertexCompatModel) GetOpenAPI() *bool { return m.OpenAPI }
 
-func (m VertexCompatModel) GetName() string        { return m.Name }
+func (m VertexCompatModel) GetName() string { return m.Name }
+
+// GetDisabled reports whether this model is switched off inside its channel.
+func (m VertexCompatModel) GetDisabled() bool      { return m.Disabled }
 func (m VertexCompatModel) GetAlias() string       { return m.Alias }
 func (m VertexCompatModel) GetDisplayName() string { return m.DisplayName }
 func (m VertexCompatModel) GetForceMapping() bool  { return m.ForceMapping }

@@ -932,6 +932,14 @@ type modelCompatEntry interface {
 	GetIsCompat() bool
 }
 
+// modelDisabledEntry marks a single model switched off inside its channel.
+// The entry stays in config (so operators can see and re-enable it) but is
+// skipped when publishing the model catalog, which is what routing resolves
+// against — so the model simply stops being served by that channel.
+type modelDisabledEntry interface {
+	GetDisabled() bool
+}
+
 func buildConfiguredModelInfo(model modelEntry, ownedBy, modelType string, created int64, fallbackDisplayName string, userDefined bool) *ModelInfo {
 	name := strings.TrimSpace(model.GetName())
 	alias := strings.TrimSpace(model.GetAlias())
@@ -982,6 +990,9 @@ func buildOpenAICompatibilityConfigModels(compat *config.OpenAICompatibility) []
 	models := make([]*ModelInfo, 0, len(compat.Models))
 	for i := range compat.Models {
 		model := compat.Models[i]
+		if model.Disabled {
+			continue
+		}
 		modelType := "openai-compatibility"
 		if model.Image {
 			modelType = registry.OpenAIImageModelType
@@ -1040,6 +1051,9 @@ func buildConfigModels[T modelEntry](models []T, ownedBy, modelType, metadataCha
 	seen := make(map[string]struct{}, len(models))
 	for i := range models {
 		model := models[i]
+		if disabledModel, okDisabled := any(model).(modelDisabledEntry); okDisabled && disabledModel.GetDisabled() {
+			continue
+		}
 		name := strings.TrimSpace(model.GetName())
 		info := buildConfiguredModelInfo(model, ownedBy, modelType, now, name, true)
 		if info == nil {

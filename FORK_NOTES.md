@@ -236,6 +236,34 @@ handler.go、config_openai_compat_test.go、antigravity_claude_response.go）
 `go test ./internal/config/ -run TestV8MigrationKeepsCustomAccessSections`。
 这类「配置段被静默吃掉」的问题编译期完全看不出来。
 
+### 模型级开关（2026-11-28 新增）
+
+在渠道内部单独关闭某个模型，不删配置、不影响同渠道其它模型。
+
+| 层 | 改动 |
+|---|---|
+| 配置 | `ClaudeModel` / `CodexModel` / `GeminiModel` / `VertexCompatModel` / `OpenAICompatibilityModel` 各加 `disabled: true`（`XAIKey`/`MetaKey` 是 `CodexKey` 的类型别名，自动覆盖） |
+| 目录 | `sdk/cliproxy/service_models.go` 的 `buildConfigModels`（gemini/claude/xai/meta/codex/vertex 共用）与 `buildOpenAICompatibilityConfigModels`（openai-compatibility 独立路径）跳过 `disabled` 的模型 |
+| API | `GET/PATCH /v8/management/models/status`（`internal/api/handlers/management/model_status.go`），定位用 `kind` + `index` + `model` |
+| 面板 | `management.html` 尾部注入「模型开关」面板（复用既有注入模式：拦截 Authorization 复用管理会话） |
+
+**为什么靠目录就能禁用路由**：路由按已发布的模型目录解析候选鉴权。禁用后该模型不再为该渠道发布，
+请求自然不再选到这个渠道；其它仍发布同名模型的渠道不受影响（实测禁用后 `/v1/models` 少一个模型，
+请求返回 `unknown provider for model ...`）。
+
+**为什么用 `/v8/management`**：AGENTS.md 明确 `/v0/management` 已废弃、新功能不要加在那里
+（fork 已有的 `daily-cost-quota` 仍在 v0，属历史遗留）。
+
+**面板注入的两个坑**（都实际踩过）：
+1. 导航匹配必须按 hash 路由（`<a href="#/ai-providers">`），不能只匹配链接文本——上游把
+   "AI Providers" 写在 `<a>` 里且带副标题，精确文本匹配会失败。
+2. 「点其它导航项就隐藏面板」的兜底必须排除面板内部点击。否则开关本身是 `<button>`，
+   一点就被判成导航、面板直接消失，API 根本发不出去（表现为点了没反应、磁盘没变化）。
+   委托监听要绑在面板节点创建时（`render()` 只换 innerHTML，节点不变），不要绑在 `mount()` 里。
+
+回归：`go test ./internal/config/ ./internal/api/... ./sdk/cliproxy/` 全通过；
+浏览器 CDP 实测「启用 → 禁用 → 启用」往返，UI 状态、磁盘 `disabled: true`、`/v1/models` 三者一致。
+
 ## 四、外部插件（不在本仓库源码树，但升级时必须一起验证）
 
 | 插件 | 状态 | ABI 依赖 |

@@ -888,9 +888,18 @@ type ClaudeModel struct {
 
 	// Thinking configures the thinking/reasoning capability for this model.
 	Thinking *registry.ThinkingSupport `yaml:"thinking,omitempty" json:"thinking,omitempty"`
+
+	// Disabled hides this single model from the catalog and routing while
+	// keeping its configuration, so an operator can switch one model off
+	// inside a channel without deleting the entry (and without touching the
+	// sibling models of the same channel).
+	Disabled bool `yaml:"disabled,omitempty" json:"disabled,omitempty"`
 }
 
 func (m ClaudeModel) GetName() string { return m.Name }
+
+// GetDisabled reports whether this model is switched off inside its channel.
+func (m ClaudeModel) GetDisabled() bool { return m.Disabled }
 
 func (m ClaudeModel) GetAlias() string { return m.Alias }
 
@@ -1008,9 +1017,18 @@ type CodexModel struct {
 
 	// Thinking configures the thinking/reasoning capability for this model.
 	Thinking *registry.ThinkingSupport `yaml:"thinking,omitempty" json:"thinking,omitempty"`
+
+	// Disabled hides this single model from the catalog and routing while
+	// keeping its configuration, so an operator can switch one model off
+	// inside a channel without deleting the entry (and without touching the
+	// sibling models of the same channel).
+	Disabled bool `yaml:"disabled,omitempty" json:"disabled,omitempty"`
 }
 
 func (m CodexModel) GetName() string { return m.Name }
+
+// GetDisabled reports whether this model is switched off inside its channel.
+func (m CodexModel) GetDisabled() bool { return m.Disabled }
 
 func (m CodexModel) GetAlias() string { return m.Alias }
 
@@ -1121,9 +1139,18 @@ type GeminiModel struct {
 
 	// Thinking configures the thinking/reasoning capability for this model.
 	Thinking *registry.ThinkingSupport `yaml:"thinking,omitempty" json:"thinking,omitempty"`
+
+	// Disabled hides this single model from the catalog and routing while
+	// keeping its configuration, so an operator can switch one model off
+	// inside a channel without deleting the entry (and without touching the
+	// sibling models of the same channel).
+	Disabled bool `yaml:"disabled,omitempty" json:"disabled,omitempty"`
 }
 
 func (m GeminiModel) GetName() string { return m.Name }
+
+// GetDisabled reports whether this model is switched off inside its channel.
+func (m GeminiModel) GetDisabled() bool { return m.Disabled }
 
 func (m GeminiModel) GetAlias() string { return m.Alias }
 
@@ -1246,9 +1273,18 @@ type OpenAICompatibilityModel struct {
 	// Thinking configures the thinking/reasoning capability for this model.
 	// If nil, the model defaults to level-based reasoning with levels ["low", "medium", "high"].
 	Thinking *registry.ThinkingSupport `yaml:"thinking,omitempty" json:"thinking,omitempty"`
+
+	// Disabled hides this single model from the catalog and routing while
+	// keeping its configuration, so an operator can switch one model off
+	// inside a channel without deleting the entry (and without touching the
+	// sibling models of the same channel).
+	Disabled bool `yaml:"disabled,omitempty" json:"disabled,omitempty"`
 }
 
 func (m OpenAICompatibilityModel) GetName() string { return m.Name }
+
+// GetDisabled reports whether this model is switched off inside its channel.
+func (m OpenAICompatibilityModel) GetDisabled() bool { return m.Disabled }
 
 func (m OpenAICompatibilityModel) GetAlias() string { return m.Alias }
 
