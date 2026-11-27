@@ -4,7 +4,8 @@
 > [router-for-me/CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI) 之上叠加的全部改动，
 > 让未来把上游新 release 合并进来时能快速定位冲突与决策点。
 >
-> 上游基线：v8.0.45 → v8.0.58（2026-11-07）→ **v8.0.69（2026-11-13）**。
+> 上游基线：v8.0.45 → v8.0.58（2026-11-07）→ v8.0.69（2026-11-13）
+> → **v8.1.8（2026-11-28）**。
 
 ## 一、上游合并（rebase）操作流程（已验证三次）
 
@@ -207,6 +208,33 @@ curl -s http://127.0.0.1:3003/v1/messages \
 `openai_responses_interrupt_test.go`），全部按第一节判据处理。`internal/api/server.go`、
 `server_routes.go`、`config_types.go`、`config_v8.go`、`openai_claude_response.go`
 等「历史悠久的高发文件」本次**自动合并成功**。
+
+### v8.0.69 → v8.1.8（2026-11-28 合并，440 个上游提交 / 1288 文件）
+
+本 fork 交集最大的几项：
+
+| 上游改动 | 对本 fork 的影响 |
+|---|---|
+| `config_v8.go`：把「叶子字段迁移 + 空结构体迁移」拆成两段循环 | **直接冲突**。fork 的 canonical-only 守卫原先在合并后的单一循环里；拆开后只剩 struct 段有守卫，`daily-cost-quota` 的**叶子**路径（`daily-cost-quota.enabled`，old == current）被逐个 copy→delete 后不再写回 → 整段静默丢失。已把守卫同时加到两段，并用 `v8CanonicalOnlyPath` 做**前缀**判断（`legacyPath` 只做精确匹配，覆盖不到叶子）。回归测试 `TestV8MigrationKeepsCustomAccessSections` 抓到 |
+| `server_routes.go`：新增 `museCodeHandler` | 与 fork 的 dailyCostQuota/modelACL 中间件同处一行，两侧都保留 |
+| `handler.go`：新增 `authCache`，`siwcOAuthFactory` 签名多一个 string 参数 | fork 的 usageKeeperEmbed* 字段保留，取上游新签名 |
+| `antigravity_claude_response.go`：新增 `isAntigravityMalformedFunctionCall` 早返回 | 与 fork 的 refusal notice 注入并存（finishReason 取值不同） |
+| `interactions/import_boundary_test.go`：模块路径仍写死 `v7`，断言实际空转 | 修正为 `v8` 后暴露上游 v8.1.8 的 `antigravity/interactions` 引用同族 `antigravity/gemini` 被误判违规。已把断言收紧为**只禁止跨家族引用**，恢复原意 |
+| `go.mod`：x/crypto v0.58.0、x/net v0.62.0、testify v1.12.1 | 取上游；保留 fork 的 `tidwall/gjson`（model ACL 依赖） |
+
+冲突实况：7 个文件（go.mod、go.sum、config_v8.go、server_routes.go、
+handler.go、config_openai_compat_test.go、antigravity_claude_response.go）
++ 1 个测试语义冲突（import_boundary_test.go）。
+
+**已知失败（非本 fork 回归，干净 v8.1.8 上同样失败）**：
+- `internal/runtime/executor` 的 `TestClaudeCacheControlDocChecksDoNotMaterializeLargeMessagesArray`
+  （split messages 分配 230KB > 64KiB 阈值，上游自带）
+- `internal/home` 的 `TestEnsureClientsWaitsForPreviousTargetClose`（flaky；
+  干净上游反而失败、本树通过）
+
+**经验**：`config_v8.go` 的迁移逻辑改动后，务必跑
+`go test ./internal/config/ -run TestV8MigrationKeepsCustomAccessSections`。
+这类「配置段被静默吃掉」的问题编译期完全看不出来。
 
 ## 四、外部插件（不在本仓库源码树，但升级时必须一起验证）
 
