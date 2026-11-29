@@ -25,6 +25,10 @@ objectstore/*
 
 # Static assets
 static/*
+# fork source, not build output: the panel sources and the injector that
+# rebuilds static/management.html (see static/panels/README.md)
+!static/apply-panels.py
+!static/panels/
 
 # Authentication data
 auths/*

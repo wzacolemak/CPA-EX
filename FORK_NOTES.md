@@ -177,10 +177,23 @@ curl -s http://127.0.0.1:3003/v1/messages \
   与 `image:` tag**，并以 compose 构建为准。
 - 支持既有运行时目录布局。
 
-### 面板（`static/management.html`）
-- 这是**复合层**：上游某版本的 management.html + 尾部注入脚本（daily-cost 块 +
-  外部 zcode 插件的 UI 注入）。**合并时永远保留 fork 侧（ours）**——取上游版本会
-  丢掉注入与自定义块。上游面板更新如需吸收，走面板重建流程，不走 git 合并。
+### 面板（`static/management.html` + `static/panels/`）
+- `static/management.html` 是**复合层**（上游某版本的 management.html + 尾部注入
+  脚本）。**合并时永远保留 fork 侧（ours）**——取上游版本会丢掉注入与自定义块。
+- 注入体已抽成可重放源文件 `static/panels/*.js`（7 段）+ 注入器
+  `static/apply-panels.py`。注入区在 `<div id="root"></div>` 与 `</body>` 之间，
+  用 `<!-- cpa-panels:begin/end -->` 标记，**重复运行是空操作**：
+  ```bash
+  python3 static/apply-panels.py            # 重新组装 static/management.html
+  python3 static/apply-panels.py --check    # 只校验，漂移则退出 1
+  ```
+- **上游刷新后恢复面板**：把上游的新 management.html 覆盖进来 → 跑
+  `apply-panels.py`（无标记时整段替换）→ 拷到部署目录
+  `cpa-deploy/cli-proxy-api/management.html`（`MANAGEMENT_STATIC_PATH` 指向它）。
+  不再需要手工在 2.6 MB 生成文件里改。
+- 面板约定（密钥捕获、转义、hashchange、导航匹配等）写在
+  `static/panels/README.md`；**新增面板必须读它**。
+- 无浏览器验证：`cd ~/infra/cpa-deploy && node tests/panel-smoke.js`。
 
 ### 文档与示例
 - `README.md` / `README_EN.md`：网关扩展说明（上游 README 的 fork 增补段）。
@@ -245,7 +258,7 @@ handler.go、config_openai_compat_test.go、antigravity_claude_response.go）
 | 配置 | `ClaudeModel` / `CodexModel` / `GeminiModel` / `VertexCompatModel` / `OpenAICompatibilityModel` 各加 `disabled: true`（`XAIKey`/`MetaKey` 是 `CodexKey` 的类型别名，自动覆盖） |
 | 目录 | `sdk/cliproxy/service_models.go` 的 `buildConfigModels`（gemini/claude/xai/meta/codex/vertex 共用）与 `buildOpenAICompatibilityConfigModels`（openai-compatibility 独立路径）跳过 `disabled` 的模型 |
 | API | `GET/PATCH /v8/management/models/status`（`internal/api/handlers/management/model_status.go`），定位用 `kind` + `index` + `model` |
-| 面板 | `management.html` 尾部注入「模型开关」面板（复用既有注入模式：拦截 Authorization 复用管理会话） |
+| 面板 | `management.html` 尾部注入「模型开关」面板（取管理密钥走统一的 `window.__cpaAuthWatch`，见下方「面板加固」） |
 
 **为什么靠目录就能禁用路由**：路由按已发布的模型目录解析候选鉴权。禁用后该模型不再为该渠道发布，
 请求自然不再选到这个渠道；其它仍发布同名模型的渠道不受影响（实测禁用后 `/v1/models` 少一个模型，
@@ -260,6 +273,28 @@ handler.go、config_openai_compat_test.go、antigravity_claude_response.go）
 2. 「点其它导航项就隐藏面板」的兜底必须排除面板内部点击。否则开关本身是 `<button>`，
    一点就被判成导航、面板直接消失，API 根本发不出去（表现为点了没反应、磁盘没变化）。
    委托监听要绑在面板节点创建时（`render()` 只换 innerHTML，节点不变），不要绑在 `mount()` 里。
+
+**面板加固（2026-11-29，glm-aaa 审计后）**：`static/panels/` 共 7 段注入脚本、5 个导航面板。
+
+- **密钥捕获收敛成 1 份**：原先 5 个面板各自包装 `window.fetch` 与
+  `XMLHttpRequest.prototype.setRequestHeader`，互相套娃五层，且见到任何 `Bearer` 就覆盖。
+  「获取模型列表」发的是用户自填的 provider key，会把管理密钥冲掉，紧接着的 PATCH 就是 401。
+  现在页面顶部只有一个 `window.__cpaAuthWatch(listener)` 单例：幂等、只认
+  `/(^|\/)v[08]\/management\//`、把最后一把 key 回放给后注册的面板。
+  **新增面板必须用它，不要自己包 fetch。**
+- **innerHTML 插值一律转义**：模型名 / 别名 / 渠道名来自 `config.yaml`，`text()` 只做
+  `String()` 不转义，名字里带 `"` 会破坏 `data-model` 属性甚至执行脚本。用 `esc()`。
+- **hashchange 必须有 else 分支**：只处理「进入」，浏览器后退时 `main` 留在
+  `display:none`，整页空白。
+- 其余：busy 用 `Set`（单值会被并发切换互相解禁）、`load()` 加序号防竞态、
+  拿不到 key 时轮询上限 15 次、`aria-current` 高亮用收窄的类名正则
+  （`/active|selected|current/` 会误伤 `inactive`）、`render()` 后恢复键盘焦点、
+  错误节点加 `role="alert"`。
+
+**验证**：`node tests/panel-smoke.js`（在 `cpa-deploy/` 下）。它抽出所有注入块做
+`node --check`，再用最小 DOM 桩按文档顺序在同一 vm 上下文里执行，断言「非管理接口的
+Bearer 不覆盖密钥」「模型名里的 `<img onerror>` 被转义」「离开面板后 `<main>` 恢复」。
+**动这些面板后必须重跑**——它们不在 Go 测试覆盖范围内。
 
 回归：`go test ./internal/config/ ./internal/api/... ./sdk/cliproxy/` 全通过；
 浏览器 CDP 实测「启用 → 禁用 → 启用」往返，UI 状态、磁盘 `disabled: true`、`/v1/models` 三者一致。
