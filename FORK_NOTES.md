@@ -303,6 +303,15 @@ handler.go、config_openai_compat_test.go、antigravity_claude_response.go）
    （input ≥ cache_read，total = input + output）。
 6. 管理面板可登录、认证文件页正常（复合层 md5 与镜像内一致）。
 7. 每日成本限额端点 `/v0/management/daily-cost-quota` 返回 enabled + limits。
+   **同时必须 `grep -c '^daily-cost-quota:' config.yaml`**：该段在 CPA 每次启动时都会被
+   重写配置的流程处理一次，历史上会在这里被静默删除（见第八节），只查接口查不出来
+   ——接口读的是内存里的 cfg，文件已经没了。
+7b. **单文件 bind mount 的 inode 陷阱**（见第八节）：确认宿主机与容器看到的是同一个文件。
+   ```bash
+   ls -i cli-proxy-api/config.yaml
+   docker exec cli-proxy-api sh -c 'ls -i /CLIProxyAPI/conf/config.yaml'
+   # 两个 inode 必须一致；不一致说明容器还钉在旧 inode 上，改配置不会生效
+   ```
 8. **CA 根证书存在**（缺了就是全线 403/unknown authority）：
    `docker exec cli-proxy-api sh -c 'ls -l /etc/ssl/certs/ca-certificates.crt'`
    且镜像内 `head -1` 为 `-----BEGIN CERTIFICATE-----`。
@@ -332,3 +341,74 @@ handler.go、config_openai_compat_test.go、antigravity_claude_response.go）
 部署配套（kc1）：docker-compose 挂载 ./management.html:/CLIProxyAPI/static/management.html
 （单文件 bind mount——host 侧修改必须原地写）；config.yaml management.disable-auto-update-panel: true
 （v8.0.58 起此开关已接线，updater.go:120）。上游面板更新时本补丁需重放。
+
+## 八、两个「改了没生效 / 配置自己消失」的陷阱（2026-11-28／29）
+
+### 1. 单文件 bind mount 钉住 inode，编辑器的原子替换会让它失联
+
+`docker-compose.yml` 最初把 `config.yaml` 和 `management.html` 各自单文件挂载：
+
+```yaml
+- ./config.yaml:/CLIProxyAPI/config.yaml
+- ./management.html:/CLIProxyAPI/static/management.html
+```
+
+**单文件 bind mount 绑定的是 inode，不是路径。** 任何「写临时文件 + rename」的编辑器
+（`vim`、`sed -i`、AI agent 的 edit/write 工具）替换文件后会产生新 inode，路径指向新文件，
+而容器的挂载仍钉在旧 inode 上——旧 inode 已从路径解绑，成了孤儿。
+
+实测后果（比预期严重）：
+
+| 操作 | 宿主机看到 | 容器看到 |
+|---|---|---|
+| 初始 | `v1` | `v1` |
+| 宿主机 rename 替换 | `v2` | `v1`（文件大小甚至显示 0） |
+| 宿主机原地写 | `v3` | `v1`（**仍然无效**，mount 已与路径解绑） |
+| `docker exec cat > 容器内文件` | `v3` | `v4`（**分裂成两个文件**） |
+| 目录挂载后 rename | `v5` | `v5` ✅ |
+
+两个反直觉点：
+- 改完之后「原地写宿主机」也救不回来，只有重建容器才会重新解析路径。
+- 用 `docker exec cat >` 写进容器是**危险修法**：容器写的是孤儿 inode，宿主机写的是新
+  inode，此后是两个互不相干的文件。面板保存配置时写容器那份，宿主机那份静默过期。
+
+**已修**：改成目录挂载（目录挂载按路径解析，rename 后自动跟到新 inode）：
+
+```yaml
+command: ["./CLIProxyAPI", "--config", "/CLIProxyAPI/conf/config.yaml"]
+environment:
+  MANAGEMENT_STATIC_PATH: "/CLIProxyAPI/conf/management.html"
+volumes:
+  - ./:/CLIProxyAPI/conf      # 取代原来的两个单文件挂载
+```
+
+好处是宿主机路径一个都没变，`cpa-nginx` 的 `../cli-proxy-api/config.yaml:/config/config.yaml:ro`
+和 `sync-acl-body-size.sh` 都不用改。
+
+**注意**：上游 v8.1.8 的 `dbe641f2 fix(watcher): keep watching config.yaml across atomic rename
+replacements` 修的是**进程内 inotify 重新挂载**，不解决 bind mount 层——容器根本看不到新文件，
+watcher 再聪明也没用。别以为升到 v8.1.8 就没事了。
+
+### 2. 启动重写会把 fork 的 canonical-only 配置段删掉
+
+`internal/config/config_load.go` 的 `loadConfigFile` **每次启动都会写回配置**
+（为了持久化生成的 `server-id`、把明文 management secret 换成 bcrypt）。它调用
+`removeConflictingConfigPaths`，而该函数的两个循环都把 fork 的「只有 v8 位置、没有 legacy
+同名」的段当成可删除的 legacy 路径：
+
+- `v8Aliases + v8Paths` 循环用 `legacyPath` 判断，而 `legacyPath` **只做精确匹配**，
+  覆盖不到叶子路径（`daily-cost-quota.enabled -> 自身`），于是叶子被逐个删除；
+- `v8StructPaths` 循环只看 `current` 位置是否存在就删，而 `old == current` 时这恒为真。
+
+因为是**加载时**发生，表现就是 `daily-cost-quota` 每次重启都消失，24h 计费限额静默失效
+（面板上还显示 enabled，直到下一次保存把文件重写）。
+
+为什么 `api-key-policies`、`model-acl-max-body-size-mb` 没事：它们是标量/列表，不在
+`v8StructPaths` 里；只有 `daily-cost-quota` 是 mapping，才会同时命中两个循环。
+
+**已修**（`08c0f702`）：两个循环都加 `path.old == path.current || v8CanonicalOnlyPath(path.old)`
+跳过；`v8CanonicalOnlyPath` 是前缀判断，能覆盖叶子。回归测试
+`TestStartupRewriteKeepsCanonicalOnlySections`，并用真实二进制连续启动三次验证。
+
+**教训**：凡是碰 `config_v8.go` 的迁移/重写逻辑，必须验「文件里的段还在」，不能只验
+接口返回值（接口读内存 cfg，文件可能已经丢了）。
