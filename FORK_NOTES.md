@@ -412,3 +412,50 @@ watcher 再聪明也没用。别以为升到 v8.1.8 就没事了。
 
 **教训**：凡是碰 `config_v8.go` 的迁移/重写逻辑，必须验「文件里的段还在」，不能只验
 接口返回值（接口读内存 cfg，文件可能已经丢了）。
+
+## 九、测试策略：只保留 fork 改动过的包的测试（2026-11-29）
+
+上游带 1,579 个测试文件 / 65 万行（占全部 Go 代码 63%）。这些测试对我们几乎没有价值
+（我们不改 executor/translator 的实现细节），却让 `go test ./...` 要跑十几分钟、仓库多出 30MB。
+
+**策略**：只保留 fork 实际改动过的包的测试，其余全部删除。
+
+判定口径：以合并上游的基准提交（v8.1.8 = `dbe641f2`）为参照，
+`git diff --name-only dbe641f2 HEAD -- '*.go'` 得到的文件所在包 = fork 改动包。
+
+```bash
+UP=dbe641f2                     # 每次合并后改成新的上游基准
+git diff --name-only $UP HEAD -- '*.go' | xargs -r -n1 dirname | sort -u > /tmp/fork-pkgs.txt
+find . -name '*_test.go' -not -path './.git/*' | sed 's|/[^/]*$||' | sed 's|^\./||' \
+  | sort -u | comm -23 - /tmp/fork-pkgs.txt            # 这些包里的测试可以删
+```
+
+**注意**：`find` 输出带 `./` 前缀而 `git diff` 不带，比较前必须统一，否则 `comm`
+全部落空、会把所有测试（含我们自己的回归测试）删光。第一次就踩了这个坑。
+
+保留的 10 个包（2026-11-29）：
+
+```
+internal/api                          internal/translator/interactions
+internal/api/handlers/management      internal/translator/openai/claude
+internal/client/codex/live            internal/watcher/synthesizer
+internal/config                       sdk/cliproxy
+internal/discovery                    internal/translator/antigravity/claude
+```
+
+结果：1,579 → 283 个文件，65 万行 → 9.9 万行；`go build ./...`、`go vet ./...` 通过，
+`go test ./...` 全绿且耗时降到约 30 秒。
+
+**以后合并上游时的处理**：上游会把删掉的测试文件重新带回来，形成大量冲突。推荐
+对测试路径取我们的版本，避免 1,296 个文件逐个冲突：
+
+```bash
+git merge -X ours upstream/main      # 冲突时保留我们这边
+git checkout HEAD -- $(git diff --name-only --diff-filter=U | grep '_test.go$')  # 或冲突后兜底
+```
+
+合并完成后重新跑一遍上面的判定脚本，把新出现的「未改动包的测试」再删一次；
+如果上游新增了某个我们关心的包的测试，把那个包加进 `fork-pkgs` 白名单保留。
+
+**代价（要清楚）**：`internal/runtime/executor`、`sdk/cliproxy/auth` 等大包的回归保护没有了，
+升级上游后这些区域的行为变化只能靠线上冒烟验证，不能再靠本地测试发现。

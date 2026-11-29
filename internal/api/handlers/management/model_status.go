@@ -51,6 +51,14 @@ type modelStatusChannel struct {
 	Models []modelStatusEntry `json:"models"`
 }
 
+// modelStatusSource is implemented by every per-channel model struct; the panel
+// only needs these three fields.
+type modelStatusSource interface {
+	GetName() string
+	GetAlias() string
+	GetDisabled() bool
+}
+
 // GetModelStatus returns every configured channel together with its models and
 // their per-model enable state, so the panel can render one switch per model.
 func (h *Handler) GetModelStatus(c *gin.Context) {
@@ -58,62 +66,35 @@ func (h *Handler) GetModelStatus(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{"channels": []modelStatusChannel{}})
 		return
 	}
+	cfg := h.cfg
 	channels := make([]modelStatusChannel, 0)
-	for i := range h.cfg.ClaudeKey {
-		entry := &h.cfg.ClaudeKey[i]
-		models := make([]modelStatusEntry, 0, len(entry.Models))
-		for _, m := range entry.Models {
-			models = append(models, newModelStatusEntry(m.Name, m.Alias, m.Disabled))
-		}
-		channels = append(channels, newModelStatusChannel(modelStatusKindClaude, i, entry.DisplayName, entry.APIKey, models))
+	for i := range cfg.ClaudeKey {
+		e := &cfg.ClaudeKey[i]
+		channels = append(channels, newModelStatusChannel(modelStatusKindClaude, i, e.DisplayName, e.APIKey, modelStatusEntries(e.Models)))
 	}
-	for i := range h.cfg.CodexKey {
-		entry := &h.cfg.CodexKey[i]
-		models := make([]modelStatusEntry, 0, len(entry.Models))
-		for _, m := range entry.Models {
-			models = append(models, newModelStatusEntry(m.Name, m.Alias, m.Disabled))
-		}
-		channels = append(channels, newModelStatusChannel(modelStatusKindCodex, i, entry.DisplayName, entry.APIKey, models))
+	for i := range cfg.CodexKey {
+		e := &cfg.CodexKey[i]
+		channels = append(channels, newModelStatusChannel(modelStatusKindCodex, i, e.DisplayName, e.APIKey, modelStatusEntries(e.Models)))
 	}
-	for i := range h.cfg.XAIKey {
-		entry := &h.cfg.XAIKey[i]
-		models := make([]modelStatusEntry, 0, len(entry.Models))
-		for _, m := range entry.Models {
-			models = append(models, newModelStatusEntry(m.Name, m.Alias, m.Disabled))
-		}
-		channels = append(channels, newModelStatusChannel(modelStatusKindXAI, i, entry.DisplayName, entry.APIKey, models))
+	for i := range cfg.XAIKey {
+		e := &cfg.XAIKey[i]
+		channels = append(channels, newModelStatusChannel(modelStatusKindXAI, i, e.DisplayName, e.APIKey, modelStatusEntries(e.Models)))
 	}
-	for i := range h.cfg.MetaKey {
-		entry := &h.cfg.MetaKey[i]
-		models := make([]modelStatusEntry, 0, len(entry.Models))
-		for _, m := range entry.Models {
-			models = append(models, newModelStatusEntry(m.Name, m.Alias, m.Disabled))
-		}
-		channels = append(channels, newModelStatusChannel(modelStatusKindMeta, i, entry.DisplayName, entry.APIKey, models))
+	for i := range cfg.MetaKey {
+		e := &cfg.MetaKey[i]
+		channels = append(channels, newModelStatusChannel(modelStatusKindMeta, i, e.DisplayName, e.APIKey, modelStatusEntries(e.Models)))
 	}
-	for i := range h.cfg.GeminiKey {
-		entry := &h.cfg.GeminiKey[i]
-		models := make([]modelStatusEntry, 0, len(entry.Models))
-		for _, m := range entry.Models {
-			models = append(models, newModelStatusEntry(m.Name, m.Alias, m.Disabled))
-		}
-		channels = append(channels, newModelStatusChannel(modelStatusKindGemini, i, entry.DisplayName, entry.APIKey, models))
+	for i := range cfg.GeminiKey {
+		e := &cfg.GeminiKey[i]
+		channels = append(channels, newModelStatusChannel(modelStatusKindGemini, i, e.DisplayName, e.APIKey, modelStatusEntries(e.Models)))
 	}
-	for i := range h.cfg.VertexCompatAPIKey {
-		entry := &h.cfg.VertexCompatAPIKey[i]
-		models := make([]modelStatusEntry, 0, len(entry.Models))
-		for _, m := range entry.Models {
-			models = append(models, newModelStatusEntry(m.Name, m.Alias, m.Disabled))
-		}
-		channels = append(channels, newModelStatusChannel(modelStatusKindVertex, i, entry.DisplayName, entry.APIKey, models))
+	for i := range cfg.VertexCompatAPIKey {
+		e := &cfg.VertexCompatAPIKey[i]
+		channels = append(channels, newModelStatusChannel(modelStatusKindVertex, i, e.DisplayName, e.APIKey, modelStatusEntries(e.Models)))
 	}
-	for i := range h.cfg.OpenAICompatibility {
-		entry := &h.cfg.OpenAICompatibility[i]
-		models := make([]modelStatusEntry, 0, len(entry.Models))
-		for _, m := range entry.Models {
-			models = append(models, newModelStatusEntry(m.Name, m.Alias, m.Disabled))
-		}
-		channels = append(channels, newModelStatusChannel(modelStatusKindOpenAICompat, i, entry.DisplayName, entry.Name, models))
+	for i := range cfg.OpenAICompatibility {
+		e := &cfg.OpenAICompatibility[i]
+		channels = append(channels, newModelStatusChannel(modelStatusKindOpenAICompat, i, e.DisplayName, e.Name, modelStatusEntries(e.Models)))
 	}
 	c.JSON(http.StatusOK, gin.H{"channels": channels})
 }
@@ -160,18 +141,22 @@ func (h *Handler) PatchModelStatus(c *gin.Context) {
 	h.persistLocked(c)
 }
 
-// newModelStatusEntry builds one model row for the panel.
-func newModelStatusEntry(name, alias string, disabled bool) modelStatusEntry {
-	catalogID := strings.TrimSpace(alias)
-	if catalogID == "" {
-		catalogID = strings.TrimSpace(name)
+// modelStatusEntries projects configured models into panel rows.
+func modelStatusEntries[T modelStatusSource](models []T) []modelStatusEntry {
+	out := make([]modelStatusEntry, 0, len(models))
+	for _, model := range models {
+		catalogID := strings.TrimSpace(model.GetAlias())
+		if catalogID == "" {
+			catalogID = strings.TrimSpace(model.GetName())
+		}
+		out = append(out, modelStatusEntry{
+			Name:      model.GetName(),
+			Alias:     model.GetAlias(),
+			Disabled:  model.GetDisabled(),
+			CatalogID: catalogID,
+		})
 	}
-	return modelStatusEntry{
-		Name:      name,
-		Alias:     alias,
-		Disabled:  disabled,
-		CatalogID: catalogID,
-	}
+	return out
 }
 
 // newModelStatusChannel builds one channel row. secret is used only to derive a
@@ -182,13 +167,7 @@ func newModelStatusChannel(kind string, index int, displayName, secret string, m
 	if label == "" {
 		label = channelSecretLabel(secret)
 	}
-	return modelStatusChannel{
-		Kind:        kind,
-		Index:       index,
-		DisplayName: displayName,
-		Label:       label,
-		Models:      models,
-	}
+	return modelStatusChannel{Kind: kind, Index: index, DisplayName: displayName, Label: label, Models: models}
 }
 
 // channelSecretLabel returns a short tail of a channel credential or name for
@@ -205,7 +184,8 @@ func channelSecretLabel(secret string) string {
 }
 
 // setModelDisabled flips the disabled flag for one model inside one channel and
-// reports whether a matching entry was found.
+// reports whether a matching entry was found. XAIKey and MetaKey are distinct
+// config fields whose element type is an alias of CodexKey.
 func setModelDisabled(cfg *config.Config, kind string, index int, modelName string, disabled bool) (bool, error) {
 	if cfg == nil {
 		return false, fmt.Errorf("config is nil")
@@ -216,49 +196,53 @@ func setModelDisabled(cfg *config.Config, kind string, index int, modelName stri
 	switch kind {
 	case modelStatusKindClaude:
 		if index >= len(cfg.ClaudeKey) {
-			return false, fmt.Errorf("claude channel index %d out of range", index)
+			return false, outOfRange(kind, index)
 		}
 		return applyModelDisabled(cfg.ClaudeKey[index].Models, modelName, disabled,
 			func(i int, v bool) { cfg.ClaudeKey[index].Models[i].Disabled = v })
 	case modelStatusKindCodex:
 		if index >= len(cfg.CodexKey) {
-			return false, fmt.Errorf("codex channel index %d out of range", index)
+			return false, outOfRange(kind, index)
 		}
 		return applyModelDisabled(cfg.CodexKey[index].Models, modelName, disabled,
 			func(i int, v bool) { cfg.CodexKey[index].Models[i].Disabled = v })
 	case modelStatusKindXAI:
 		if index >= len(cfg.XAIKey) {
-			return false, fmt.Errorf("xai channel index %d out of range", index)
+			return false, outOfRange(kind, index)
 		}
 		return applyModelDisabled(cfg.XAIKey[index].Models, modelName, disabled,
 			func(i int, v bool) { cfg.XAIKey[index].Models[i].Disabled = v })
 	case modelStatusKindMeta:
 		if index >= len(cfg.MetaKey) {
-			return false, fmt.Errorf("meta channel index %d out of range", index)
+			return false, outOfRange(kind, index)
 		}
 		return applyModelDisabled(cfg.MetaKey[index].Models, modelName, disabled,
 			func(i int, v bool) { cfg.MetaKey[index].Models[i].Disabled = v })
 	case modelStatusKindGemini:
 		if index >= len(cfg.GeminiKey) {
-			return false, fmt.Errorf("gemini channel index %d out of range", index)
+			return false, outOfRange(kind, index)
 		}
 		return applyModelDisabled(cfg.GeminiKey[index].Models, modelName, disabled,
 			func(i int, v bool) { cfg.GeminiKey[index].Models[i].Disabled = v })
 	case modelStatusKindVertex:
 		if index >= len(cfg.VertexCompatAPIKey) {
-			return false, fmt.Errorf("vertex channel index %d out of range", index)
+			return false, outOfRange(kind, index)
 		}
 		return applyModelDisabled(cfg.VertexCompatAPIKey[index].Models, modelName, disabled,
 			func(i int, v bool) { cfg.VertexCompatAPIKey[index].Models[i].Disabled = v })
 	case modelStatusKindOpenAICompat:
 		if index >= len(cfg.OpenAICompatibility) {
-			return false, fmt.Errorf("openai-compatibility channel index %d out of range", index)
+			return false, outOfRange(kind, index)
 		}
 		return applyModelDisabled(cfg.OpenAICompatibility[index].Models, modelName, disabled,
 			func(i int, v bool) { cfg.OpenAICompatibility[index].Models[i].Disabled = v })
 	default:
 		return false, fmt.Errorf("unsupported channel kind %q", kind)
 	}
+}
+
+func outOfRange(kind string, index int) error {
+	return fmt.Errorf("%s channel index %d out of range", kind, index)
 }
 
 // modelNamer is implemented by every per-channel model struct.
