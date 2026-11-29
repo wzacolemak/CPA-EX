@@ -753,11 +753,26 @@ func removeConflictingConfigPaths(root *yaml.Node) bool {
 		changed = removeConfigPath(root, oldPrivateIPs, false)
 	}
 	for _, path := range append(append([]configPath(nil), v8Aliases...), v8Paths...) {
+		// fork: v8Paths carries leaf entries for canonical-only sections
+		// (daily-cost-quota.enabled -> itself). legacyPath only matches exact
+		// names, so it does not recognise those leaves and the conflict check
+		// below would delete them; use the prefix-aware predicate instead.
+		if path.old == path.current || v8CanonicalOnlyPath(path.old) {
+			continue
+		}
 		if legacyPath(view, path.old) != nil && yamlPath(view, path.current) != nil {
 			changed = removeConfigPath(root, path.old, false) || changed
 		}
 	}
 	for _, path := range append(append([]configPath(nil), v8StructPaths...), v8SharedStructPaths...) {
+		// fork: canonical-only sections (only a v8 location, no legacy twin, e.g.
+		// daily-cost-quota) have old == current. Without this guard the removal
+		// below deletes the one real node, and because the startup rewrite runs on
+		// every load the section silently disappears on each restart — which is
+		// exactly how daily-cost-quota kept vanishing (24h cost limits turned off).
+		if path.old == path.current || v8CanonicalOnlyPath(path.old) {
+			continue
+		}
 		if yamlPath(view, path.current) != nil {
 			changed = removeConfigPath(root, path.old, true) || changed
 		}
